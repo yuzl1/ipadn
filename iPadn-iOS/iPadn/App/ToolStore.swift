@@ -3052,7 +3052,10 @@ final class ToolStore: ObservableObject {
                 .joined(separator: "\n")
         }
         let installLog = InstallLog.shared.text.isEmpty ? "(empty)" : cleanLines(InstallLog.shared.text)
-        return [
+        // The explicit element type keeps the solver from walking every pair of
+        // elements: without it the expression exceeds the type-check budget on
+        // slower (Intel) build hosts.
+        let lines: [String] = [
             "iPadn " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""), "Platform: \(settings.store.platform.title)", "Region: \(settings.store.country)",
             "Jobs: \(downloads.jobs.count)", "Concurrent limit: \(settings.maxConcurrentDownloads)",
             "Version sources: \(settings.versionSources.filter(\.enabled).count)",
@@ -3067,7 +3070,8 @@ final class ToolStore: ObservableObject {
             "Recent request failures (metadata only):", cleanLines(RequestFailureLog.text),
             "Installation server log:", installLog,
             "Contains no credentials, cookies, Apple account names or download URLs."
-        ].joined(separator: "\n")
+        ]
+        return lines.joined(separator: "\n")
     }
 }
 
