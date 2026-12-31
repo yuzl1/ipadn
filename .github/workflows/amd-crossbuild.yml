@@ -116,6 +116,15 @@ jobs:
           PY
           cat build/build-info.json
 
+      - name: Dump unicorn configure log
+        if: failure()
+        run: |
+          dir=build/macpkg-work/unicorn-build
+          for f in "$dir/config.log" "$dir/config-host.mak"; do
+            echo "===== $f"
+            if [ -f "$f" ]; then tail -n 120 "$f"; else echo "(missing)"; fi
+          done
+
       - name: Run simulator unit tests
         if: github.event_name == 'workflow_dispatch' && inputs.run_unit_tests
         timeout-minutes: 60
