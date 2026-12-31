@@ -1,0 +1,156 @@
+name: Build IPA (Intel cross-compile)
+
+# Fork-oriented variant of ios-build.yml: upstream targets a self-hosted
+# `xcode-27` runner, which a fork does not have. This runs on GitHub's
+# Intel (x86_64) macOS runner and cross-compiles the arm64 device build.
+on:
+  workflow_dispatch:
+    inputs:
+      run_unit_tests:
+        description: Also run iPadnTests on the iOS Simulator
+        required: true
+        default: false
+        type: boolean
+  push:
+    branches: [ci/amd-crossbuild]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: amd-crossbuild-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26-intel
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: iPadn-iOS
+        shell: bash
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Report host architecture
+        run: |
+          uname -m
+          sysctl -n machdep.cpu.brand_string || true
+
+      - name: Set up Go for the Mac PKG bridge
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache: false
+
+      - name: Set up Rust for the native installation library
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-apple-ios
+          cargo --version
+
+      - name: Select Xcode and report SDK
+        run: |
+          newest="$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)"
+          if [ -n "$newest" ]; then
+            sudo xcode-select -s "$newest/Contents/Developer"
+          fi
+          xcodebuild -version
+          xcodebuild -showsdks
+          mkdir -p build
+
+      - name: Verify project and repository-local runtime
+        run: |
+          python3 scripts/assemble_runtime.py
+          python3 scripts/verify_project.py
+          python3 -I scripts/compile_reveal_animations.py --check
+          node scripts/runtime_smoke_test.cjs
+          python3 ../tools/run_record_store_checks.py
+
+      - name: Build unsigned device IPA (arm64 cross-compile)
+        env:
+          IPADN_REQUIRE_MACPKG: '1'
+          IPADN_REQUIRE_NATIVE: '1'
+        run: |
+          set -o pipefail
+          bash scripts/build_unsigned_ipa.sh 2>&1 | tee build/build.log
+          IPADN_REQUIRE_MACPKG=1 IPADN_REQUIRE_NATIVE=1 python3 scripts/verify_ipa.py build/iPadn-unsigned.ipa
+          shasum -a 256 build/iPadn-unsigned.ipa > build/iPadn-unsigned.ipa.sha256
+          python3 scripts/make_lite_ipa.py build/iPadn-unsigned.ipa build/iPadn-lite-unsigned.ipa
+          IPADN_REQUIRE_MACPKG=1 IPADN_REQUIRE_NATIVE=1 python3 scripts/verify_ipa.py --lite build/iPadn-lite-unsigned.ipa
+          python3 - <<'PY'
+          import json, os, subprocess, plistlib, zipfile
+          from pathlib import Path
+          with zipfile.ZipFile('build/iPadn-unsigned.ipa') as ipa:
+              info = plistlib.loads(ipa.read('Payload/iPadn.app/Info.plist'))
+          Path('build/build-info.json').write_text(json.dumps({
+              'version': info['CFBundleShortVersionString'],
+              'build': info['CFBundleVersion'],
+              'commit': os.environ['GITHUB_SHA'],
+              'configuration': 'release',
+              'minimum_ios': info['MinimumOSVersion'],
+              'sdk_tag': subprocess.check_output(['xcrun','--sdk','iphoneos','--show-sdk-version'], text=True).strip(),
+              'signed': False,
+              'host_arch': 'x86_64 (cross-compiled to arm64)',
+              'note': 'Sign with your own tool before installing.'
+          }, indent=2) + '\n')
+          PY
+          cat build/build-info.json
+
+      - name: Run simulator unit tests
+        if: github.event_name == 'workflow_dispatch' && inputs.run_unit_tests
+        timeout-minutes: 60
+        run: |
+          set -o pipefail
+          killall -9 com.apple.CoreSimulator.CoreSimulatorService || true
+          simulator_id="$(python3 scripts/boot_test_simulator.py)"
+          xcodebuild build-for-testing -project iPadn.xcodeproj -scheme iPadn \
+            -configuration Debug -destination "platform=iOS Simulator,id=$simulator_id" \
+            -destination-timeout 120 -derivedDataPath build/TestDerivedData \
+            CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO
+          xcodebuild test-without-building -project iPadn.xcodeproj -scheme iPadn \
+            -configuration Debug -destination "platform=iOS Simulator,id=$simulator_id" \
+            -parallel-testing-enabled NO -destination-timeout 120 \
+            -derivedDataPath build/TestDerivedData -resultBundlePath build/TestResults.xcresult \
+            -only-testing:iPadnTests CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO
+
+      - name: Upload IPA
+        id: ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: iPadn-unsigned-ipa-intel
+          path: |
+            iPadn-iOS/build/iPadn-unsigned.ipa
+            iPadn-iOS/build/iPadn-unsigned.ipa.sha256
+            iPadn-iOS/build/iPadn-lite-unsigned.ipa
+            iPadn-iOS/build/build-info.json
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      - name: Upload build diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: iPadn-intel-build-diagnostics
+          path: |
+            iPadn-iOS/build/*.log
+            iPadn-iOS/build/ipa-verification.json
+            iPadn-iOS/build/verification.json
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Write download summary
+        if: always() && steps.ipa.outcome == 'success'
+        env:
+          ARTIFACT_URL: ${{ steps.ipa.outputs.artifact-url }}
+        run: |
+          {
+            echo '## iPadn (Intel cross-compile)'
+            echo
+            echo "[下载未签名 IPA]($ARTIFACT_URL)"
+            echo
+            echo 'Intel macOS runner 交叉编译的 arm64 设备包，结构与上游一致。'
+          } >> "$GITHUB_STEP_SUMMARY"
