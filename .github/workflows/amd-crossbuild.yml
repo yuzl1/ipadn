@@ -61,6 +61,23 @@ jobs:
           xcodebuild -showsdks
           mkdir -p build
 
+      - name: Probe iOS link behaviour
+        run: |
+          set -o pipefail
+          sdk="$(xcrun --sdk iphoneos --show-sdk-path)"
+          cc="$(xcrun --sdk iphoneos --find clang)"
+          echo "sdk=$sdk"; echo "cc=$cc"
+          printf 'int main(void){return 0;}\n' > "$RUNNER_TEMP/sk.c"
+          probe() {
+            echo "== $*"
+            if "$@" -o "$RUNNER_TEMP/sk" "$RUNNER_TEMP/sk.c"; then echo "link OK"; file "$RUNNER_TEMP/sk"; else echo "link FAILED rc=$?"; fi
+          }
+          probe "$cc" -target arm64-apple-ios16.0 -isysroot "$sdk"
+          probe "$cc" -target arm64-apple-ios16.0 -isysroot "$sdk" -fuse-ld=ld64
+          probe "$cc" -target arm64-apple-ios16.0 -isysroot "$sdk" -Wl,-no_adhoc_codesign
+          probe "$cc" -target arm64-apple-ios16.0 -isysroot "$sdk" -Wl,-platform_version,ios,16.0,26.0
+          echo "== driver -### (abridged)"; "$cc" -target arm64-apple-ios16.0 -isysroot "$sdk" -o "$RUNNER_TEMP/sk" "$RUNNER_TEMP/sk.c" -### 2>&1 | tail -5
+
       - name: Verify project and repository-local runtime
         run: |
           python3 scripts/assemble_runtime.py
