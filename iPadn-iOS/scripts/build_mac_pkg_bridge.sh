@@ -47,6 +47,15 @@ exec "$CC" -target arm64-apple-ios$DEPLOYMENT_TARGET -isysroot "$SDKROOT" "\$@"
 WRAPPER
 chmod +x "$ios_cc"
 
+# qemu's configure takes the host CPU from `uname -m`, not from the compiler,
+# and for an x86_64 host then forces `-m64 -mcx16 -arch x86_64`; linking the
+# arm64 iOS link test fails with it. On an Intel host tell configure the host
+# CPU is the one we cross-compile for.
+if [ "$(uname -m)" != "arm64" ]; then
+  sed -i '' 's|^        --cc=${CMAKE_C_COMPILER}$|        --cc=${CMAKE_C_COMPILER}\n        --cpu=aarch64|' unicorn/CMakeLists.txt
+  grep -q -- '--cpu=aarch64' unicorn/CMakeLists.txt
+fi
+
 cmake -S unicorn -B unicorn-build \
   -DCMAKE_C_COMPILER="$ios_cc" \
   -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$SDKROOT" \
