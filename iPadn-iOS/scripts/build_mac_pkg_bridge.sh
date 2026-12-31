@@ -36,7 +36,19 @@ SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)"
 CC="$(xcrun --sdk iphoneos --find clang)"
 export SDKROOT CC IPHONEOS_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET"
 
+# Unicorn's CMake guesses the target architecture by preprocessing with the C
+# compiler and no -target flag. On an Intel macOS host that reports x86_64, so
+# it adds -m64 -mcx16 and the arm64 iOS build fails. Wrap the compiler so every
+# invocation, including that probe, carries the iOS target.
+ios_cc="$work/cc-ios"
+cat > "$ios_cc" <<WRAPPER
+#!/bin/sh
+exec "$CC" -target arm64-apple-ios$DEPLOYMENT_TARGET -isysroot "$SDKROOT" "\$@"
+WRAPPER
+chmod +x "$ios_cc"
+
 cmake -S unicorn -B unicorn-build \
+  -DCMAKE_C_COMPILER="$ios_cc" \
   -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$SDKROOT" \
   -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET" \
   -DCMAKE_C_FLAGS="-target arm64-apple-ios$DEPLOYMENT_TARGET" \
